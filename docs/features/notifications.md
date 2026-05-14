@@ -1,6 +1,6 @@
 # Notification Setup
 
-Muxy ships built-in integrations for **Claude Code** and **OpenCode** — toggle them under **Settings → Notifications**. This page is for everything else: sending notifications into Muxy from any other tool (a custom CLI, a build script, a different AI agent, …).
+Muxy ships built-in integrations for **Claude Code**, **OpenCode**, **Codex**, and **Cursor** — toggle them under **Settings → Notifications**. This page documents the legacy notification pipe format for everything else: sending notifications into Muxy from any other tool (a custom CLI, a build script, a different AI agent, …).
 
 ```mermaid
 flowchart TB
@@ -19,11 +19,13 @@ Muxy listens on a Unix domain socket:
 ~/Library/Application Support/Muxy/muxy.sock
 ```
 
-The path is exported to every Muxy terminal as `MUXY_SOCKET_PATH`, with a per-pane identifier `MUXY_PANE_ID`. Any process running inside a Muxy pane can read these and send a message.
+The path is exported to every Muxy terminal as `MUXY_SOCKET_PATH`, with a per-pane identifier `MUXY_PANE_ID`. Muxy terminals also receive `MUXY_PROJECT_ID`, `MUXY_WORKTREE_ID`, and, when applicable, `MUXY_HOOK_SCRIPT`. Any process running inside a Muxy pane can read these and send a message.
+
+For local terminal control, see [Socket Control](socket-control.md).
 
 ## Wire format
 
-One message per connection: a single UTF-8 line with four pipe-separated fields:
+One message per line: a single UTF-8 line with four pipe-separated fields. Multiple newline-delimited messages may be sent on one connection, and clients without a trailing newline are still accepted on EOF for legacy messages:
 
 ```
 <type>|<paneID>|<title>|<body>
@@ -31,7 +33,7 @@ One message per connection: a single UTF-8 line with four pipe-separated fields:
 
 | Field | Required | Description |
 | --- | --- | --- |
-| `type` | yes | Source identifier. Unknown values are accepted and shown generically. Built-in: `claude_hook`, `opencode`. |
+| `type` | yes | Source identifier. Unknown values are accepted and shown generically. Built-in: `claude_hook`, `opencode`, `codex_hook`, `cursor_hook`. |
 | `paneID` | yes | Pane the event belongs to. Use `$MUXY_PANE_ID` from inside a Muxy terminal. Leave empty to attach to the active pane. |
 | `title` | yes | Notification title. Empty falls back to `Task completed!`. |
 | `body` | no | Body. Must not contain `\|` or newlines — replace them first. |
@@ -109,7 +111,7 @@ The built-in integrations are good templates:
 ## Tips
 
 - **Fire and forget.** If Muxy isn't running or the socket doesn't exist, the connection will fail — swallow the error rather than crashing.
-- **Don't block.** Open, write, close. Muxy doesn't send a response.
+- **Don't block.** Open, write, close. The notification pipe is fire-and-forget and does not expect a response.
 - **Sanitize.** Strip `|`, `\n`, `\r` from user/model-generated content; cap body length (200–500 chars is plenty).
 - **Pane routing.** From outside a Muxy pane (e.g. cron), omit `paneID`; Muxy routes to the active pane.
 

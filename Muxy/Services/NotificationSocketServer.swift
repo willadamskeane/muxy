@@ -6,10 +6,14 @@ private let logger = Logger(subsystem: "app.muxy", category: "NotificationSocket
 final class NotificationSocketServer: @unchecked Sendable {
     static let shared = NotificationSocketServer()
 
+    private let socketPathProvider: @Sendable () -> String
+    private let clientQueueProvider: @Sendable () -> DispatchQueue
     private var serverFD: Int32 = -1
     private var acceptSource: DispatchSourceRead?
+    private var shutdownWaiter: DispatchSemaphore?
     private let queue = DispatchQueue(label: "app.muxy.notificationSocket")
-    var openProjectHandler: (@Sendable (String) -> Void)?
+    private var openProjectHandlerStorage: (@Sendable (String) -> Void)?
+    private var terminalControlHandlerStorage: (@Sendable (MuxySocketControlRequest) async -> MuxySocketControlResponse)?
 
     static var socketPath: String {
         MuxyFileStorage.appSupportDirectory()
@@ -17,7 +21,24 @@ final class NotificationSocketServer: @unchecked Sendable {
             .path
     }
 
-    private init() {}
+    var openProjectHandler: (@Sendable (String) -> Void)? {
+        get { queue.sync { openProjectHandlerStorage } }
+        set { queue.sync { openProjectHandlerStorage = newValue } }
+    }
+
+    var terminalControlHandler: (@Sendable (MuxySocketControlRequest) async -> MuxySocketControlResponse)? {
+        get { queue.sync { terminalControlHandlerStorage } }
+        set { queue.sync { terminalControlHandlerStorage = newValue } }
+    }
+
+    convenience init() {
+        self.init(socketPathProvider: { Self.socketPath }, clientQueueProvider: { DispatchQueue(label: "app.muxy.notificationSocket.client") })
+    }
+
+    init(socketPathProvider: @escaping @Sendable () -> String, clientQueueProvider: @escaping @Sendable () -> DispatchQueue) {
+        self.socketPathProvider = socketPathProvider
+        self.clientQueueProvider = clientQueueProvider
+    }
 
     func start() {
         queue.async { [weak self] in
@@ -31,15 +52,45 @@ final class NotificationSocketServer: @unchecked Sendable {
         }
     }
 
+    func stopSync() {
+        let semaphore = DispatchSemaphore(value: 0)
+        queue.async { [weak self] in
+            guard let self else {
+                semaphore.signal()
+                return
+            }
+
+            guard self.acceptSource != nil else {
+                semaphore.signal()
+                return
+            }
+
+            self.shutdownWaiter = semaphore
+            self.cleanup()
+        }
+        semaphore.wait()
+    }
+
     private func startListening() {
-        let path = Self.socketPath
+        guard acceptSource == nil, serverFD < 0 else {
+            logger.warning("Notification socket already running")
+            return
+        }
+
+        let path = socketPathProvider()
+        guard Self.isSocketPathValid(path) else {
+            logger.error("Socket path too long")
+            return
+        }
+
         unlink(path)
 
-        serverFD = socket(AF_UNIX, SOCK_STREAM, 0)
-        guard serverFD >= 0 else {
+        let listeningFD = socket(AF_UNIX, SOCK_STREAM, 0)
+        guard listeningFD >= 0 else {
             logger.error("Failed to create socket: \(String(cString: strerror(errno)))")
             return
         }
+        serverFD = listeningFD
 
         var addr = sockaddr_un()
         addr.sun_family = sa_family_t(AF_UNIX)
@@ -50,34 +101,45 @@ final class NotificationSocketServer: @unchecked Sendable {
 
         let bindResult = withUnsafePointer(to: &addr) { ptr in
             ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                bind(serverFD, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+                bind(listeningFD, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
             }
         }
         guard bindResult == 0 else {
             logger.error("Failed to bind socket: \(String(cString: strerror(errno)))")
-            close(serverFD)
+            close(listeningFD)
             serverFD = -1
             return
         }
 
-        chmod(path, mode_t(FilePermissions.privateFile))
+        guard chmod(path, mode_t(FilePermissions.privateFile)) == 0 else {
+            logger.error("Failed to chmod socket: \(String(cString: strerror(errno)))")
+            close(listeningFD)
+            serverFD = -1
+            unlink(path)
+            return
+        }
 
-        guard listen(serverFD, 5) == 0 else {
+        guard listen(listeningFD, 5) == 0 else {
             logger.error("Failed to listen on socket: \(String(cString: strerror(errno)))")
-            close(serverFD)
+            close(listeningFD)
             serverFD = -1
             return
         }
 
-        let source = DispatchSource.makeReadSource(fileDescriptor: serverFD, queue: queue)
+        let source = DispatchSource.makeReadSource(fileDescriptor: listeningFD, queue: queue)
         source.setEventHandler { [weak self] in
             self?.acceptConnection()
         }
         source.setCancelHandler { [weak self] in
-            guard let self, self.serverFD >= 0 else { return }
-            close(self.serverFD)
-            self.serverFD = -1
-            unlink(path)
+            guard let self else { return }
+            close(listeningFD)
+            if self.serverFD == listeningFD {
+                self.serverFD = -1
+                unlink(path)
+            }
+            self.acceptSource = nil
+            self.shutdownWaiter?.signal()
+            self.shutdownWaiter = nil
         }
         acceptSource = source
         source.resume()
@@ -86,15 +148,33 @@ final class NotificationSocketServer: @unchecked Sendable {
     }
 
     private func acceptConnection() {
-        let clientFD = accept(serverFD, nil, nil)
+        let listeningFD = serverFD
+        guard listeningFD >= 0 else { return }
+
+        let clientFD = accept(listeningFD, nil, nil)
         guard clientFD >= 0 else { return }
 
-        queue.async { [weak self] in
+        var noSigpipe: Int32 = 1
+        guard setsockopt(clientFD, SOL_SOCKET, SO_NOSIGPIPE, &noSigpipe, socklen_t(MemoryLayout<Int32>.size)) == 0 else {
+            logger.warning("Failed to disable SIGPIPE for client socket: \(String(cString: strerror(errno)))")
+            close(clientFD)
+            return
+        }
+
+        let clientQueue = clientQueueProvider()
+        clientQueue.async { [weak self] in
             self?.handleClient(clientFD)
         }
     }
 
     private static let maxMessageSize = 65536
+
+    enum MessageKind: Equatable {
+        case control
+        case openProject(String)
+        case notification(type: String, paneIDString: String?, title: String, body: String)
+        case invalid
+    }
 
     private func handleClient(_ fd: Int32) {
         defer { close(fd) }
@@ -103,26 +183,43 @@ final class NotificationSocketServer: @unchecked Sendable {
         var buffer = [UInt8](repeating: 0, count: 4096)
         while true {
             let bytesRead = read(fd, &buffer, buffer.count)
-            if bytesRead <= 0 { break }
-            data.append(contentsOf: buffer[0 ..< bytesRead])
-            if data.count > Self.maxMessageSize {
-                logger.warning("Client exceeded max message size (\(Self.maxMessageSize) bytes), dropping")
+            if bytesRead > 0 {
+                data.append(contentsOf: buffer[0 ..< bytesRead])
+                if data.count > Self.maxMessageSize {
+                    logger.warning("Client exceeded max message size (\(Self.maxMessageSize) bytes), dropping")
+                    return
+                }
+
+                while let newlineIndex = data.firstIndex(of: UInt8(ascii: "\n")) {
+                    let line = data.prefix(upTo: newlineIndex)
+                    data.removeSubrange(...newlineIndex)
+                    processMessage(Data(line), to: fd)
+                }
+                continue
+            }
+
+            if bytesRead == 0 {
+                if !data.isEmpty {
+                    processMessage(data, to: fd)
+                }
                 return
             }
-        }
 
-        guard !data.isEmpty else { return }
+            if errno == EINTR {
+                continue
+            }
 
-        for line in data.split(separator: UInt8(ascii: "\n")) {
-            processMessage(Data(line))
+            logger.warning("Failed to read client socket: \(String(cString: strerror(errno)))")
+            return
         }
     }
 
-    private func processMessage(_ data: Data) {
-        guard let message = String(data: data, encoding: .utf8) else { return }
-        let prefix = "open-project|"
-        if message.hasPrefix(prefix) {
-            let path = String(message.dropFirst(prefix.count))
+    private func processMessage(_ data: Data, to fd: Int32) {
+        switch Self.classifyMessage(data) {
+        case .control:
+            processControlMessage(data, to: fd)
+            return
+        case let .openProject(path):
             var isDirectory: ObjCBool = false
             guard !path.isEmpty,
                   FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory),
@@ -133,24 +230,96 @@ final class NotificationSocketServer: @unchecked Sendable {
             }
             logger.info("Received open-project request via socket")
             openProjectHandler?(path)
-            return
-        }
-
-        let parts = message.split(separator: "|", maxSplits: 3).map(String.init)
-        guard parts.count >= 3 else {
+        case let .notification(type, paneIDString, title, body):
+            DispatchQueue.main.async { [weak self] in
+                self?.dispatchNotification(type: type, title: title, body: body, paneIDString: paneIDString)
+            }
+        case .invalid:
             logger.warning("Invalid message on notification socket: expected type|paneID|title|body")
             return
         }
+    }
 
-        let type = parts[0]
-        let paneIDString = parts[1]
-        let rawTitle = parts[2]
-        let title = rawTitle.isEmpty ? "Task completed!" : rawTitle
-        let body = parts.count > 3 ? parts[3] : ""
-
-        DispatchQueue.main.async { [weak self] in
-            self?.dispatchNotification(type: type, title: title, body: body, paneIDString: paneIDString)
+    static func classifyMessage(_ data: Data) -> MessageKind {
+        guard let message = String(data: data, encoding: .utf8) else { return .invalid }
+        let trimmed = message.trimmingCharacters(in: .whitespaces)
+        if trimmed.hasPrefix("{") {
+            return .control
         }
+
+        let prefix = "open-project|"
+        if message.hasPrefix(prefix) {
+            return .openProject(String(message.dropFirst(prefix.count)))
+        }
+
+        let parts = message.split(separator: "|", maxSplits: 3).map(String.init)
+        guard parts.count >= 3 else { return .invalid }
+        return .notification(
+            type: parts[0],
+            paneIDString: parts[1],
+            title: parts[2].isEmpty ? "Task completed!" : parts[2],
+            body: parts.count > 3 ? parts[3] : ""
+        )
+    }
+
+    private func processControlMessage(_ data: Data, to fd: Int32) {
+        guard let handler = terminalControlHandler else {
+            writeControlResponse(.failure(error: .invalidRequestType), to: fd)
+            return
+        }
+
+        do {
+            let request = try MuxySocketControlProtocol.decode(data)
+            let semaphore = DispatchSemaphore(value: 0)
+            Task {
+                let response = await handler(request)
+                self.writeControlResponse(response, to: fd)
+                semaphore.signal()
+            }
+            semaphore.wait()
+        } catch let error as MuxySocketControlError {
+            writeControlResponse(.failure(error: error), to: fd)
+        } catch {
+            writeControlResponse(.failure(error: .decodingFailed), to: fd)
+        }
+    }
+
+    private func writeControlResponse(_ response: MuxySocketControlResponse, to fd: Int32) {
+        do {
+            var data = try MuxySocketControlProtocol.encodeResponse(response)
+            data.append(UInt8(ascii: "\n"))
+            try writeAll(data, to: fd)
+        } catch {
+            logger.error("Failed to encode control response: \(String(describing: error))")
+        }
+    }
+
+    private func writeAll(_ data: Data, to fd: Int32) throws {
+        try data.withUnsafeBytes { rawBuffer in
+            guard let baseAddress = rawBuffer.baseAddress else { return }
+            var remaining = rawBuffer.count
+            var offset = 0
+
+            while remaining > 0 {
+                let bytesWritten = write(fd, baseAddress.advanced(by: offset), remaining)
+                if bytesWritten > 0 {
+                    remaining -= bytesWritten
+                    offset += bytesWritten
+                    continue
+                }
+
+                if bytesWritten < 0, errno == EINTR {
+                    continue
+                }
+
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+            }
+        }
+    }
+
+    private static func isSocketPathValid(_ path: String) -> Bool {
+        let capacity = MemoryLayout.size(ofValue: sockaddr_un().sun_path)
+        return path.utf8.count + 1 <= capacity
     }
 
     @MainActor
@@ -211,6 +380,5 @@ final class NotificationSocketServer: @unchecked Sendable {
 
     private func cleanup() {
         acceptSource?.cancel()
-        acceptSource = nil
     }
 }

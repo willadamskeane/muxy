@@ -121,6 +121,16 @@ final class TabArea: Identifiable {
         insertTab(TerminalTab(pane: pane))
     }
 
+    static func terminalControlTab(title: String, command: String, cwd: String) -> TerminalTab {
+        TerminalTab(pane: TerminalPaneState(
+            projectPath: cwd,
+            title: title,
+            initialWorkingDirectory: cwd,
+            startupCommand: command,
+            startupCommandInteractive: true
+        ))
+    }
+
     static func editorLaunchCommand(command: String, filePath: String) -> String {
         if command.contains("{file}") {
             return command.replacingOccurrences(of: "{file}", with: filePath)

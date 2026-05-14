@@ -7,6 +7,13 @@ private let logger = Logger(subsystem: "app.muxy", category: "AppState")
 @MainActor
 @Observable
 final class AppState {
+    struct PaneLocation {
+        let worktreeKey: WorktreeKey
+        let areaID: UUID
+        let tabID: UUID
+        let pane: TerminalPaneState
+    }
+
     struct SplitAreaRequest {
         let projectID: UUID
         let areaID: UUID
@@ -18,6 +25,25 @@ final class AppState {
         let vcs: VCSTabState
         let filePath: String
         let isStaged: Bool
+    }
+
+    struct TerminalControlSplitRequest {
+        let direction: SplitDirection
+        let position: SplitPosition
+    }
+
+    struct TerminalControlCreateAction {
+        let worktreeKey: WorktreeKey
+        let sourceAreaID: UUID
+        let split: TerminalControlSplitRequest
+        let tab: TerminalTab
+        let preserveFocus: Bool
+    }
+
+    struct TerminalControlCloseAction {
+        let worktreeKey: WorktreeKey
+        let areaID: UUID
+        let tabID: UUID
     }
 
     enum Action {
@@ -37,6 +63,8 @@ final class AppState {
         case createEditorTab(projectID: UUID, areaID: UUID?, filePath: String, suppressInitialFocus: Bool)
         case createExternalEditorTab(projectID: UUID, areaID: UUID?, filePath: String, command: String)
         case createDiffViewerTab(projectID: UUID, areaID: UUID?, request: DiffViewerRequest)
+        case terminalControlCreate(TerminalControlCreateAction)
+        case terminalControlClose(TerminalControlCloseAction)
         case closeTab(projectID: UUID, areaID: UUID, tabID: UUID)
         case selectTab(projectID: UUID, areaID: UUID, tabID: UUID)
         case selectTabByIndex(projectID: UUID, index: Int)
@@ -201,12 +229,16 @@ final class AppState {
     }
 
     func locatePane(paneID: UUID) -> (worktreeKey: WorktreeKey, pane: TerminalPaneState)? {
+        guard let location = locatePaneContext(paneID: paneID) else { return nil }
+        return (location.worktreeKey, location.pane)
+    }
+
+    func locatePaneContext(paneID: UUID) -> PaneLocation? {
         for (key, root) in workspaceRoots {
             for area in root.allAreas() {
                 for tab in area.tabs {
-                    if let pane = tab.content.pane, pane.id == paneID {
-                        return (key, pane)
-                    }
+                    guard let pane = tab.content.pane, pane.id == paneID else { continue }
+                    return PaneLocation(worktreeKey: key, areaID: area.id, tabID: tab.id, pane: pane)
                 }
             }
         }
@@ -385,6 +417,27 @@ final class AppState {
             areaID: nil,
             request: DiffViewerRequest(vcs: vcs, filePath: filePath, isStaged: isStaged)
         ))
+    }
+
+    func createTerminalControlTab(
+        worktreeKey: WorktreeKey,
+        sourceAreaID: UUID,
+        splitDirection: SplitDirection,
+        splitPosition: SplitPosition,
+        tab: TerminalTab,
+        preserveFocus: Bool
+    ) {
+        dispatch(.terminalControlCreate(.init(
+            worktreeKey: worktreeKey,
+            sourceAreaID: sourceAreaID,
+            split: .init(direction: splitDirection, position: splitPosition),
+            tab: tab,
+            preserveFocus: preserveFocus
+        )))
+    }
+
+    func closeTerminalControlTab(worktreeKey: WorktreeKey, areaID: UUID, tabID: UUID) {
+        dispatch(.terminalControlClose(.init(worktreeKey: worktreeKey, areaID: areaID, tabID: tabID)))
     }
 
     private func openFileInExternalEditor(_ filePath: String, projectID: UUID, command: String) {

@@ -76,6 +76,11 @@ struct MuxyApp: App {
                             appDelegate.handleOpenProjectPath(path)
                         }
                     }
+                    let terminalControlService = TerminalControlService(appState: appState)
+                    NotificationSocketServer.shared.terminalControlHandler = { request in
+                        await terminalControlService.handle(request)
+                    }
+                    NotificationSocketServer.shared.start()
                     MobileServerService.shared.configure { server in
                         let delegate = RemoteServerDelegate(
                             appState: appState,
@@ -232,7 +237,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         observeSystemAppearanceChanges()
         UpdateService.shared.start()
         ModifierKeyMonitor.shared.start()
-        NotificationSocketServer.shared.start()
         AIProviderRegistry.shared.installAll()
         _ = AIUsageSettingsStore.isUsageEnabled()
         DiagnosticsMenuController.shared.install()

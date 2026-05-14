@@ -284,6 +284,71 @@ struct WorkspaceReducerTests {
         #expect(effects.projectIDsToRemove.contains(projectID))
     }
 
+    @Test("closeTab with unknown tabID in multi-area workspace leaves areas unchanged")
+    func closeTabUnknownTabInMultiAreaLeavesAreasUnchanged() {
+        let projectID = UUID()
+        let worktreeID = UUID()
+        var state = makeState(projectID: projectID, worktreeID: worktreeID)
+        let key = WorktreeKey(projectID: projectID, worktreeID: worktreeID)
+        let areaID = state.focusedAreaID[key]!
+
+        _ = WorkspaceReducer.reduce(
+            action: .splitArea(AppState.SplitAreaRequest(
+                projectID: projectID,
+                areaID: areaID,
+                direction: .horizontal,
+                position: .second
+            )),
+            state: &state
+        )
+
+        let rootBefore = state.workspaceRoots[key]!
+        let areaCountBefore = rootBefore.allAreas().count
+        let effects = WorkspaceReducer.reduce(
+            action: .closeTab(projectID: projectID, areaID: areaID, tabID: UUID()),
+            state: &state
+        )
+
+        #expect(state.workspaceRoots[key]!.id == rootBefore.id)
+        #expect(state.workspaceRoots[key]!.allAreas().count == areaCountBefore)
+        #expect(effects.paneIDsToRemove.isEmpty)
+    }
+
+    @Test("closeTab with valid tabID but wrong areaID is a no-op")
+    func closeTabWrongAreaNoOp() {
+        let projectID = UUID()
+        let worktreeID = UUID()
+        var state = makeState(projectID: projectID, worktreeID: worktreeID)
+        let key = WorktreeKey(projectID: projectID, worktreeID: worktreeID)
+        let firstAreaID = state.focusedAreaID[key]!
+
+        _ = WorkspaceReducer.reduce(
+            action: .splitArea(AppState.SplitAreaRequest(
+                projectID: projectID,
+                areaID: firstAreaID,
+                direction: .horizontal,
+                position: .second
+            )),
+            state: &state
+        )
+
+        let root = state.workspaceRoots[key]!
+        let areas = root.allAreas()
+        let sourceArea = areas.first { $0.id == firstAreaID }!
+        let wrongArea = areas.first { $0.id != firstAreaID }!
+        let tabID = sourceArea.tabs[0].id
+        let rootBefore = root.id
+
+        let effects = WorkspaceReducer.reduce(
+            action: .closeTab(projectID: projectID, areaID: wrongArea.id, tabID: tabID),
+            state: &state
+        )
+
+        #expect(state.workspaceRoots[key]!.id == rootBefore)
+        #expect(state.workspaceRoots[key]!.findArea(id: firstAreaID)?.tabs.contains(where: { $0.id == tabID }) == true)
+        #expect(effects.paneIDsToRemove.isEmpty)
+    }
+
     @Test("selectTab changes activeTabID")
     func selectTab() {
         let projectID = UUID()

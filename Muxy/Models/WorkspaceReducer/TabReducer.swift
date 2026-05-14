@@ -90,6 +90,33 @@ enum TabReducer {
         )
     }
 
+    static func createTerminalControlTab(
+        _ request: AppState.TerminalControlCreateAction,
+        state: inout WorkspaceState
+    ) {
+        guard state.workspaceRoots[request.worktreeKey] != nil else { return }
+        guard let root = state.workspaceRoots[request.worktreeKey],
+              let sourceArea = root.findArea(id: request.sourceAreaID)
+        else { return }
+
+        let previousFocusedAreaID = state.focusedAreaID[request.worktreeKey]
+        let (newRoot, newAreaID) = root.splittingWithTab(
+            areaID: request.sourceAreaID,
+            direction: request.split.direction,
+            position: request.split.position,
+            tab: request.tab
+        )
+        state.workspaceRoots[request.worktreeKey] = newRoot
+        guard let newAreaID else { return }
+
+        if request.preserveFocus {
+            state.focusedAreaID[request.worktreeKey] = previousFocusedAreaID ?? sourceArea.id
+            return
+        }
+
+        FocusReducer.focusArea(newAreaID, key: request.worktreeKey, state: &state)
+    }
+
     static func selectTab(projectID: UUID, areaID: UUID?, tabID: UUID, state: inout WorkspaceState) {
         guard let key = WorkspaceReducerShared.activeKey(projectID: projectID, state: state),
               let area = WorkspaceReducerShared.resolveArea(key: key, areaID: areaID, state: state)
@@ -137,9 +164,29 @@ enum TabReducer {
         state: inout WorkspaceState,
         effects: inout WorkspaceSideEffects
     ) {
+        closeTabExact(tabID, areaID: areaID, key: key, state: &state, effects: &effects)
+    }
+
+    static func closeTerminalControlTab(
+        _ request: AppState.TerminalControlCloseAction,
+        state: inout WorkspaceState,
+        effects: inout WorkspaceSideEffects
+    ) {
+        closeTabExact(request.tabID, areaID: request.areaID, key: request.worktreeKey, state: &state, effects: &effects)
+    }
+
+    private static func closeTabExact(
+        _ tabID: UUID,
+        areaID: UUID,
+        key: WorktreeKey,
+        state: inout WorkspaceState,
+        effects: inout WorkspaceSideEffects
+    ) {
         guard let root = state.workspaceRoots[key],
               let area = root.findArea(id: areaID)
         else { return }
+
+        guard area.tabs.contains(where: { $0.id == tabID }) else { return }
 
         let areaCount = root.allAreas().count
         if area.tabs.count <= 1, areaCount > 1 {
