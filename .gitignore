@@ -19,6 +19,7 @@ Muxy/Resources/rg
 /build
 .agents/
 .claude/
+.worktrees/
 *.dmg
 appcast*.xml
 .plans/
