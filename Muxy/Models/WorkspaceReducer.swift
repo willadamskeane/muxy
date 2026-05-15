@@ -89,11 +89,17 @@ enum WorkspaceReducer {
             )
 
         case let .createCommandTab(projectID, areaID, name, command):
-            TabReducer.createCommandTab(
+            TabReducer.createCommandTab(AppState.CommandTabRequest(
                 projectID: projectID,
                 areaID: areaID,
                 name: name,
                 command: command,
+                directory: nil
+            ), state: &state)
+
+        case let .createCommandTabInDirectory(request):
+            TabReducer.createCommandTab(
+                request,
                 state: &state
             )
 
@@ -128,6 +134,9 @@ enum WorkspaceReducer {
 
         case let .closeTab(projectID, areaID, tabID):
             guard let key = WorkspaceReducerShared.activeKey(projectID: projectID, state: state) else { break }
+            TabReducer.closeTab(tabID, areaID: areaID, key: key, state: &state, effects: &effects)
+
+        case let .closeTabInWorktree(key, areaID, tabID):
             TabReducer.closeTab(tabID, areaID: areaID, key: key, state: &state, effects: &effects)
 
         case let .selectTab(projectID, areaID, tabID):

@@ -76,6 +76,9 @@ struct MuxyApp: App {
                             appDelegate.handleOpenProjectPath(path)
                         }
                     }
+                    NotificationSocketServer.shared.paneControlHandler = { [appState] request in
+                        await appState.handlePaneControl(request)
+                    }
                     MobileServerService.shared.configure { server in
                         let delegate = RemoteServerDelegate(
                             appState: appState,
