@@ -51,16 +51,20 @@ if [ "$1" = "pane" ]; then
             COMMAND=""
             CWD=""
             SOURCE_PANE=""
+            LAYOUT="main-vertical"
+            MAIN_PANE_SIZE="60"
             while [ "$#" -gt 0 ]; do
                 case "$1" in
                     --title) require_value "$1" "$2"; TITLE="$2"; shift 2 ;;
                     --command) require_value "$1" "$2"; COMMAND="$2"; shift 2 ;;
                     --cwd) require_value "$1" "$2"; CWD="$2"; shift 2 ;;
                     --source-pane) require_value "$1" "$2"; SOURCE_PANE="$2"; shift 2 ;;
+                    --layout) require_value "$1" "$2"; LAYOUT="$2"; shift 2 ;;
+                    --main-pane-size) require_value "$1" "$2"; MAIN_PANE_SIZE="$2"; shift 2 ;;
                     *) echo "Unknown option: $1" >&2; exit 1 ;;
                 esac
             done
-            send_json "$(json_payload pane.create title "$TITLE" command "$COMMAND" cwd "$CWD" sourcePaneID "$SOURCE_PANE")"
+            send_json "$(json_payload pane.create title "$TITLE" command "$COMMAND" cwd "$CWD" sourcePaneID "$SOURCE_PANE" layout "$LAYOUT" mainPaneSize "$MAIN_PANE_SIZE")"
             exit $?
             ;;
         close)

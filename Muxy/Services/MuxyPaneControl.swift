@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 enum MuxyPaneControlError: LocalizedError, Equatable {
@@ -80,6 +81,8 @@ struct MuxyPaneCreateRequest: Decodable, Equatable {
     let title: String
     let command: String
     let cwd: String
+    let layout: PaneControlLayout
+    let mainPaneSize: Int
 
     private enum CodingKeys: String, CodingKey {
         case id
@@ -87,14 +90,26 @@ struct MuxyPaneCreateRequest: Decodable, Equatable {
         case title
         case command
         case cwd
+        case layout
+        case mainPaneSize
     }
 
-    init(id: String?, sourcePaneID: UUID, title: String, command: String, cwd: String) throws {
+    init(
+        id: String?,
+        sourcePaneID: UUID,
+        title: String,
+        command: String,
+        cwd: String,
+        layout: PaneControlLayout = .mainVertical,
+        mainPaneSize: Int = 60
+    ) throws {
         self.id = try sanitizeID(id)
         self.sourcePaneID = sourcePaneID
         self.title = try sanitizeRequiredText(title, error: .invalidTitle, maxLength: 256)
         self.command = try sanitizeRequiredText(command, error: .invalidCommand, maxLength: 8192)
         self.cwd = try sanitizeCWD(cwd)
+        self.layout = layout
+        self.mainPaneSize = min(max(mainPaneSize, 15), 85)
     }
 
     init(from decoder: Decoder) throws {
@@ -104,8 +119,22 @@ struct MuxyPaneCreateRequest: Decodable, Equatable {
             sourcePaneID: container.decode(UUID.self, forKey: .sourcePaneID),
             title: container.decode(String.self, forKey: .title),
             command: container.decode(String.self, forKey: .command),
-            cwd: container.decode(String.self, forKey: .cwd)
+            cwd: container.decode(String.self, forKey: .cwd),
+            layout: container.decodeIfPresent(PaneControlLayout.self, forKey: .layout) ?? .mainVertical,
+            mainPaneSize: Self.decodeMainPaneSize(from: container)
         )
+    }
+
+    private static func decodeMainPaneSize(from container: KeyedDecodingContainer<CodingKeys>) -> Int {
+        if let value = try? container.decodeIfPresent(Int.self, forKey: .mainPaneSize) {
+            return value
+        }
+        if let raw = try? container.decodeIfPresent(String.self, forKey: .mainPaneSize),
+           let value = Int(raw)
+        {
+            return value
+        }
+        return 60
     }
 }
 
@@ -149,6 +178,54 @@ struct MuxyPaneControlResponse: Encodable, Equatable {
 
 private struct MuxyPaneControlEnvelope: Decodable {
     let type: String
+}
+
+enum PaneControlLayout: String, Decodable, Equatable {
+    case mainHorizontal = "main-horizontal"
+    case mainVertical = "main-vertical"
+    case tiled
+    case evenHorizontal = "even-horizontal"
+    case evenVertical = "even-vertical"
+
+    var isMainLayout: Bool {
+        self == .mainHorizontal || self == .mainVertical
+    }
+
+    var primaryDirection: SplitDirection {
+        switch self {
+        case .mainHorizontal,
+             .evenVertical:
+            .vertical
+        case .mainVertical,
+             .evenHorizontal:
+            .horizontal
+        case .tiled:
+            .horizontal
+        }
+    }
+
+    var agentDirection: SplitDirection {
+        switch self {
+        case .mainHorizontal,
+             .evenHorizontal:
+            .horizontal
+        case .mainVertical,
+             .evenVertical:
+            .vertical
+        case .tiled:
+            .vertical
+        }
+    }
+
+    func splitRatio(mainPaneSize: Int) -> CGFloat {
+        isMainLayout ? CGFloat(min(max(mainPaneSize, 15), 85)) / 100 : 0.5
+    }
+}
+
+private struct PaneControlSplitPlan {
+    let targetAreaID: UUID
+    let direction: SplitDirection
+    let ratio: CGFloat
 }
 
 private func sanitizeID(_ value: String?) throws -> String? {
@@ -200,21 +277,92 @@ extension AppState {
             guard let context = paneContext(for: create.sourcePaneID) else {
                 return .failure(id: create.id, error: .routingError)
             }
-            dispatch(.createCommandTabInDirectory(AppState.CommandTabRequest(
-                projectID: context.worktreeKey.projectID,
-                areaID: context.areaID,
-                name: create.title,
-                command: create.command,
-                directory: create.cwd
-            )))
-            guard let area = workspaceRoots[context.worktreeKey]?.findArea(id: context.areaID),
-                  let paneID = area.activeTab?.content.pane?.id
-            else { return .failure(id: create.id, error: .routingError) }
+            guard let paneID = createControlledPane(create, from: context) else {
+                return .failure(id: create.id, error: .routingError)
+            }
             return .success(id: create.id, paneID: paneID)
         case let .close(close):
             guard let context = paneContext(for: close.paneID) else { return .success(id: close.id) }
             dispatch(.closeTabInWorktree(key: context.worktreeKey, areaID: context.areaID, tabID: context.tabID))
             return .success(id: close.id)
+        }
+    }
+
+    private func createControlledPane(_ create: MuxyPaneCreateRequest, from context: PaneContext) -> UUID? {
+        guard let root = workspaceRoots[context.worktreeKey] else { return nil }
+
+        let tab = TerminalTab(pane: TerminalPaneState(
+            projectPath: create.cwd,
+            title: create.title,
+            startupCommand: create.command,
+            startupCommandInteractive: true
+        ))
+        let plan = splitPlan(
+            for: create.layout,
+            mainPaneSize: create.mainPaneSize,
+            root: root,
+            sourceAreaID: context.areaID
+        )
+        let (newRoot, newAreaID) = root.splittingWithTab(
+            areaID: plan.targetAreaID,
+            direction: plan.direction,
+            position: .second,
+            tab: tab,
+            ratio: plan.ratio
+        )
+        workspaceRoots[context.worktreeKey] = newRoot
+        guard let newAreaID,
+              let area = newRoot.findArea(id: newAreaID),
+              let paneID = area.activeTab?.content.pane?.id
+        else { return nil }
+        focusedAreaID[context.worktreeKey] = newAreaID
+        return paneID
+    }
+
+    private func splitPlan(
+        for layout: PaneControlLayout,
+        mainPaneSize: Int,
+        root: SplitNode,
+        sourceAreaID: UUID
+    ) -> PaneControlSplitPlan {
+        if layout.isMainLayout {
+            if let secondary = root.mainLayoutSecondaryArea(
+                sourceAreaID: sourceAreaID,
+                direction: layout.primaryDirection
+            ) {
+                return PaneControlSplitPlan(targetAreaID: secondary.id, direction: layout.agentDirection, ratio: 0.5)
+            }
+            return PaneControlSplitPlan(
+                targetAreaID: sourceAreaID,
+                direction: layout.primaryDirection,
+                ratio: layout.splitRatio(mainPaneSize: mainPaneSize)
+            )
+        }
+
+        let targetAreaID = root.allAreas().last?.id ?? sourceAreaID
+        if layout == .tiled {
+            return PaneControlSplitPlan(
+                targetAreaID: targetAreaID,
+                direction: root.allAreas().count.isMultiple(of: 2) ? .vertical : .horizontal,
+                ratio: 0.5
+            )
+        }
+        return PaneControlSplitPlan(targetAreaID: targetAreaID, direction: layout.primaryDirection, ratio: 0.5)
+    }
+}
+
+@MainActor
+private extension SplitNode {
+    func mainLayoutSecondaryArea(sourceAreaID: UUID, direction: SplitDirection) -> TabArea? {
+        switch self {
+        case .tabArea:
+            return nil
+        case let .split(branch):
+            if branch.direction == direction, branch.first.containsArea(id: sourceAreaID) {
+                return branch.second.allAreas().last
+            }
+            return branch.first.mainLayoutSecondaryArea(sourceAreaID: sourceAreaID, direction: direction)
+                ?? branch.second.mainLayoutSecondaryArea(sourceAreaID: sourceAreaID, direction: direction)
         }
     }
 }
