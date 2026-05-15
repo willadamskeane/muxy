@@ -419,23 +419,6 @@ final class AppState {
         ))
     }
 
-    func createTerminalControlTab(
-        worktreeKey: WorktreeKey,
-        sourceAreaID: UUID,
-        splitDirection: SplitDirection,
-        splitPosition: SplitPosition,
-        tab: TerminalTab,
-        preserveFocus: Bool
-    ) {
-        dispatch(.terminalControlCreate(.init(
-            worktreeKey: worktreeKey,
-            sourceAreaID: sourceAreaID,
-            split: .init(direction: splitDirection, position: splitPosition),
-            tab: tab,
-            preserveFocus: preserveFocus
-        )))
-    }
-
     func closeTerminalControlTab(worktreeKey: WorktreeKey, areaID: UUID, tabID: UUID) {
         dispatch(.terminalControlClose(.init(worktreeKey: worktreeKey, areaID: areaID, tabID: tabID)))
     }

@@ -23,10 +23,26 @@ struct TerminalCreateRequest: Decodable, Equatable {
     let sourcePaneID: UUID?
 
     private enum CodingKeys: String, CodingKey {
-        case id, title, command, cwd, split, focus, closeOnExit, sourcePaneID
+        case id
+        case title
+        case command
+        case cwd
+        case split
+        case focus
+        case closeOnExit
+        case sourcePaneID
     }
 
-    init(id: String?, title: String, command: String, cwd: String, split: TerminalControlSplit, focus: Bool, closeOnExit: Bool, sourcePaneID: UUID?) throws {
+    init(
+        id: String?,
+        title: String,
+        command: String,
+        cwd: String,
+        split: TerminalControlSplit,
+        focus: Bool,
+        closeOnExit: Bool,
+        sourcePaneID: UUID?
+    ) throws {
         self.id = try validateSocketControlID(id)
         self.title = try Self.sanitizeTitle(title)
         self.command = try Self.sanitizeCommand(command)
@@ -47,7 +63,16 @@ struct TerminalCreateRequest: Decodable, Equatable {
         let focus = try container.decodeIfPresent(Bool.self, forKey: .focus) ?? false
         let closeOnExit = try container.decodeIfPresent(Bool.self, forKey: .closeOnExit) ?? true
         let sourcePaneID = try container.decodeIfPresent(UUID.self, forKey: .sourcePaneID)
-        try self.init(id: id, title: title, command: command, cwd: cwd, split: split, focus: focus, closeOnExit: closeOnExit, sourcePaneID: sourcePaneID)
+        try self.init(
+            id: id,
+            title: title,
+            command: command,
+            cwd: cwd,
+            split: split,
+            focus: focus,
+            closeOnExit: closeOnExit,
+            sourcePaneID: sourcePaneID
+        )
     }
 
     private static func sanitizeTitle(_ value: String) throws -> String {
@@ -75,7 +100,6 @@ struct TerminalCreateRequest: Decodable, Equatable {
         }
         return url.standardizedFileURL.path
     }
-
 }
 
 struct TerminalCloseRequest: Decodable, Equatable {
@@ -83,7 +107,8 @@ struct TerminalCloseRequest: Decodable, Equatable {
     let paneID: UUID
 
     private enum CodingKeys: String, CodingKey {
-        case id, paneID
+        case id
+        case paneID
     }
 
     init(id: String?, paneID: UUID) throws {
@@ -97,7 +122,6 @@ struct TerminalCloseRequest: Decodable, Equatable {
         let paneID = try container.decode(UUID.self, forKey: .paneID)
         try self.init(id: id, paneID: paneID)
     }
-
 }
 
 enum MuxySocketControlRequest: Equatable {
@@ -120,7 +144,10 @@ struct MuxySocketControlResponse: Encodable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, ok, paneID, error
+        case id
+        case ok
+        case paneID
+        case error
     }
 
     func encode(to encoder: Encoder) throws {
@@ -154,7 +181,6 @@ enum MuxySocketControlError: LocalizedError, Equatable {
         case .decodingFailed: "invalid request"
         }
     }
-
 }
 
 enum MuxySocketControlProtocol {
@@ -164,16 +190,15 @@ enum MuxySocketControlProtocol {
             let container = try decoder.decode(RequestTypeEnvelope.self, from: data)
             switch container.type {
             case .terminalCreate:
-                return .terminalCreate(try decoder.decode(TerminalCreateRequest.self, from: data))
+                return try .terminalCreate(decoder.decode(TerminalCreateRequest.self, from: data))
             case .terminalClose:
-                return .terminalClose(try decoder.decode(TerminalCloseRequest.self, from: data))
+                return try .terminalClose(decoder.decode(TerminalCloseRequest.self, from: data))
             }
         } catch let error as MuxySocketControlError {
             throw error
         } catch let error as DecodingError {
             throw mapDecodingError(error)
-        }
-        catch {
+        } catch {
             throw MuxySocketControlError.decodingFailed
         }
     }

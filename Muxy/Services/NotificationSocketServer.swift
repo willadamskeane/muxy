@@ -32,7 +32,10 @@ final class NotificationSocketServer: @unchecked Sendable {
     }
 
     convenience init() {
-        self.init(socketPathProvider: { Self.socketPath }, clientQueueProvider: { DispatchQueue(label: "app.muxy.notificationSocket.client") })
+        self.init(
+            socketPathProvider: { Self.socketPath },
+            clientQueueProvider: { DispatchQueue(label: "app.muxy.notificationSocket.client") }
+        )
     }
 
     init(socketPathProvider: @escaping @Sendable () -> String, clientQueueProvider: @escaping @Sendable () -> DispatchQueue) {

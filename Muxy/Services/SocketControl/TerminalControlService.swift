@@ -16,9 +16,9 @@ final class TerminalControlService {
     func handle(_ request: MuxySocketControlRequest) async -> MuxySocketControlResponse {
         switch request {
         case let .terminalCreate(create):
-            return handleCreate(create)
+            handleCreate(create)
         case let .terminalClose(close):
-            return handleClose(close)
+            handleClose(close)
         }
     }
 
