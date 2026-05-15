@@ -2,6 +2,89 @@
 # Muxy CLI wrapper - Usage: muxy /path/to/project
 # Opens a folder in Muxy app
 
+send_json() {
+    python3 - "$1" <<'PY'
+import json, pathlib, socket, sys
+
+payload = sys.argv[1]
+socket_path = pathlib.Path.home() / 'Library/Application Support/Muxy/muxy.sock'
+client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+client.connect(str(socket_path))
+client.sendall((payload + '\n').encode())
+client.shutdown(socket.SHUT_WR)
+response = client.recv(65536).decode().strip()
+client.close()
+print(response)
+try:
+    parsed = json.loads(response)
+except json.JSONDecodeError:
+    sys.exit(1)
+sys.exit(0 if parsed.get('ok') is True else 1)
+PY
+}
+
+require_value() {
+    if [ -z "$2" ]; then
+        echo "Missing value for $1" >&2
+        exit 1
+    fi
+}
+
+json_payload() {
+    python3 - "$@" <<'PY'
+import json, sys
+
+args = sys.argv[1:]
+payload = {"type": args[0]}
+for key, value in zip(args[1::2], args[2::2]):
+    payload[key] = value
+print(json.dumps(payload, separators=(',', ':')))
+PY
+}
+
+if [ "$1" = "pane" ]; then
+    ACTION="$2"
+    shift 2
+    case "$ACTION" in
+        create)
+            TITLE=""
+            COMMAND=""
+            CWD=""
+            SOURCE_PANE=""
+            LAYOUT="main-vertical"
+            MAIN_PANE_SIZE="60"
+            while [ "$#" -gt 0 ]; do
+                case "$1" in
+                    --title) require_value "$1" "$2"; TITLE="$2"; shift 2 ;;
+                    --command) require_value "$1" "$2"; COMMAND="$2"; shift 2 ;;
+                    --cwd) require_value "$1" "$2"; CWD="$2"; shift 2 ;;
+                    --source-pane) require_value "$1" "$2"; SOURCE_PANE="$2"; shift 2 ;;
+                    --layout) require_value "$1" "$2"; LAYOUT="$2"; shift 2 ;;
+                    --main-pane-size) require_value "$1" "$2"; MAIN_PANE_SIZE="$2"; shift 2 ;;
+                    *) echo "Unknown option: $1" >&2; exit 1 ;;
+                esac
+            done
+            send_json "$(json_payload pane.create title "$TITLE" command "$COMMAND" cwd "$CWD" sourcePaneID "$SOURCE_PANE" layout "$LAYOUT" mainPaneSize "$MAIN_PANE_SIZE")"
+            exit $?
+            ;;
+        close)
+            PANE_ID=""
+            while [ "$#" -gt 0 ]; do
+                case "$1" in
+                    --pane-id) require_value "$1" "$2"; PANE_ID="$2"; shift 2 ;;
+                    *) echo "Unknown option: $1" >&2; exit 1 ;;
+                esac
+            done
+            send_json "$(json_payload pane.close paneID "$PANE_ID")"
+            exit $?
+            ;;
+        *)
+            echo "Unknown pane action: $ACTION" >&2
+            exit 1
+            ;;
+    esac
+fi
+
 TARGET_DIR="$1"
 
 if [ -z "$TARGET_DIR" ]; then

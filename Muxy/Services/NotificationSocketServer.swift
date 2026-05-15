@@ -10,6 +10,7 @@ final class NotificationSocketServer: @unchecked Sendable {
     private var acceptSource: DispatchSourceRead?
     private let queue = DispatchQueue(label: "app.muxy.notificationSocket")
     var openProjectHandler: (@Sendable (String) -> Void)?
+    var paneControlHandler: (@Sendable (MuxyPaneControlRequest) async -> MuxyPaneControlResponse)?
 
     static var socketPath: String {
         MuxyFileStorage.appSupportDirectory()
@@ -114,12 +115,17 @@ final class NotificationSocketServer: @unchecked Sendable {
         guard !data.isEmpty else { return }
 
         for line in data.split(separator: UInt8(ascii: "\n")) {
-            processMessage(Data(line))
+            processMessage(Data(line), to: fd)
         }
     }
 
-    private func processMessage(_ data: Data) {
+    private func processMessage(_ data: Data, to fd: Int32) {
         guard let message = String(data: data, encoding: .utf8) else { return }
+        if message.trimmingCharacters(in: .whitespaces).hasPrefix("{") {
+            processPaneControl(data, to: fd)
+            return
+        }
+
         let prefix = "open-project|"
         if message.hasPrefix(prefix) {
             let path = String(message.dropFirst(prefix.count))
@@ -150,6 +156,36 @@ final class NotificationSocketServer: @unchecked Sendable {
 
         DispatchQueue.main.async { [weak self] in
             self?.dispatchNotification(type: type, title: title, body: body, paneIDString: paneIDString)
+        }
+    }
+
+    private func processPaneControl(_ data: Data, to fd: Int32) {
+        guard let paneControlHandler else {
+            writePaneControlResponse(.failure(error: .invalidType), to: fd)
+            return
+        }
+        do {
+            let request = try MuxyPaneControlRequest.decode(data)
+            let semaphore = DispatchSemaphore(value: 0)
+            Task {
+                let response = await paneControlHandler(request)
+                self.writePaneControlResponse(response, to: fd)
+                semaphore.signal()
+            }
+            semaphore.wait()
+        } catch let error as MuxyPaneControlError {
+            writePaneControlResponse(.failure(error: error), to: fd)
+        } catch {
+            writePaneControlResponse(.failure(error: .invalidRequest), to: fd)
+        }
+    }
+
+    private func writePaneControlResponse(_ response: MuxyPaneControlResponse, to fd: Int32) {
+        guard var data = try? JSONEncoder().encode(response) else { return }
+        data.append(UInt8(ascii: "\n"))
+        data.withUnsafeBytes { rawBuffer in
+            guard let baseAddress = rawBuffer.baseAddress else { return }
+            _ = write(fd, baseAddress, rawBuffer.count)
         }
     }
 

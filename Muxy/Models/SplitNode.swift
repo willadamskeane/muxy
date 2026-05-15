@@ -49,7 +49,8 @@ extension SplitNode {
     func splitting(
         areaID: UUID,
         direction: SplitDirection,
-        position: SplitPosition
+        position: SplitPosition,
+        ratio: CGFloat = 0.5
     ) -> (node: SplitNode, newAreaID: UUID?) {
         switch self {
         case let .tabArea(area) where area.id == areaID:
@@ -58,6 +59,7 @@ extension SplitNode {
             let second: SplitNode = position == .first ? .tabArea(area) : .tabArea(newArea)
             let node = SplitNode.split(SplitBranch(
                 direction: direction,
+                ratio: ratio,
                 first: first,
                 second: second
             ))
@@ -68,14 +70,16 @@ extension SplitNode {
             let (newFirst, id1) = branch.first.splitting(
                 areaID: areaID,
                 direction: direction,
-                position: position
+                position: position,
+                ratio: ratio
             )
             branch.first = newFirst
             if id1 != nil { return (.split(branch), id1) }
             let (newSecond, id2) = branch.second.splitting(
                 areaID: areaID,
                 direction: direction,
-                position: position
+                position: position,
+                ratio: ratio
             )
             branch.second = newSecond
             return (.split(branch), id2)
@@ -86,25 +90,34 @@ extension SplitNode {
         areaID: UUID,
         direction: SplitDirection,
         position: SplitPosition,
-        tab: TerminalTab
+        tab: TerminalTab,
+        ratio: CGFloat = 0.5
     ) -> (node: SplitNode, newAreaID: UUID?) {
         switch self {
         case let .tabArea(area) where area.id == areaID:
             let newArea = TabArea(projectPath: area.projectPath, existingTab: tab)
             let first: SplitNode = position == .first ? .tabArea(newArea) : .tabArea(area)
             let second: SplitNode = position == .first ? .tabArea(area) : .tabArea(newArea)
-            let node = SplitNode.split(SplitBranch(direction: direction, first: first, second: second))
+            let node = SplitNode.split(SplitBranch(direction: direction, ratio: ratio, first: first, second: second))
             return (node, newArea.id)
         case .tabArea:
             return (self, nil)
         case let .split(branch):
             let (newFirst, id1) = branch.first.splittingWithTab(
-                areaID: areaID, direction: direction, position: position, tab: tab
+                areaID: areaID,
+                direction: direction,
+                position: position,
+                tab: tab,
+                ratio: ratio
             )
             branch.first = newFirst
             if id1 != nil { return (.split(branch), id1) }
             let (newSecond, id2) = branch.second.splittingWithTab(
-                areaID: areaID, direction: direction, position: position, tab: tab
+                areaID: areaID,
+                direction: direction,
+                position: position,
+                tab: tab,
+                ratio: ratio
             )
             branch.second = newSecond
             return (.split(branch), id2)
